@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import { randomUUID } from 'crypto';
 
-const COMMAND_TIMEOUT_MS = 60_000;
+const COMMAND_TIMEOUT_MS = 180_000;
 const RECONNECT_DELAY_MS = 3_000;
 
 interface BridgeCommand {

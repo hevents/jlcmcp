@@ -1793,6 +1793,2167 @@ async function createPcbComponent(params: {
   return { primitiveId, designator };
 }
 
+// ─── Schematic primitive create actions (BP2861 原理图绘制) ───
+
+async function schCreateComponent(params: {
+  libraryUuid: string;
+  uuid: string;
+  x: number;
+  y: number;
+  rotation?: number;
+  mirror?: boolean;
+  locked?: boolean;
+}): Promise<any> {
+  const api = anyEda();
+  if (!api?.sch_PrimitiveComponent?.create) {
+    throw new Error('current EDA does not support sch_PrimitiveComponent.create');
+  }
+  const { libraryUuid, uuid, x, y, rotation = 0, mirror = false, locked = false } = params;
+  const px = toFinite(x, 0);
+  const py = toFinite(y, 0);
+  const rot = toFinite(rotation, 0);
+  const mir = Boolean(mirror);
+  const candidates: Array<() => Promise<any>> = [
+    () => api.sch_PrimitiveComponent.create({ libraryUuid, symbolUuid: uuid, x: px, y: py, rotation: rot, mirrored: mir }),
+    () => api.sch_PrimitiveComponent.create({ libraryUuid, symbolUuid: uuid }, px, py, rot, mir, locked),
+    () => api.sch_PrimitiveComponent.create(libraryUuid, uuid, px, py, rot, mir, locked),
+    () => api.sch_PrimitiveComponent.create({ libraryUuid, uuid }, px, py, rot, mir, locked),
+    () => api.sch_PrimitiveComponent.create(libraryUuid, uuid, px, py, rot, mir, locked),
+  ];
+  let lastErr: any = null;
+  for (const fn of candidates) {
+    try {
+      const r = await fn();
+      if (r) {
+        return {
+          primitiveId: r?.getState_PrimitiveId?.() || r?.primitiveId || String(r),
+          libraryUuid,
+          uuid,
+          x: px,
+          y: py,
+        };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('sch_PrimitiveComponent.create returned nothing');
+}
+
+async function schCreateWire(params: {
+  points: string;
+  color?: string;
+  lineWidth?: number;
+}): Promise<any> {
+  const api = anyEda();
+  if (!api?.sch_PrimitiveWire?.create) {
+    throw new Error('current EDA does not support sch_PrimitiveWire.create');
+  }
+  const { points, color = '#008800', lineWidth = 1 } = params;
+  // 尝试多种 points 格式：JSON 数组、扁平逗号串、分号串
+  const flat = (() => {
+    try {
+      const arr: Array<[number, number]> = JSON.parse(points);
+      if (Array.isArray(arr)) {
+        const flatList = arr.map((p) => `${p[0]},${p[1]}`).join(',');
+        const semiList = arr.map((p) => `${p[0]},${p[1]}`).join(';');
+        return [flatList, semiList];
+      }
+    } catch { /* ignore */ }
+    return [];
+  })();
+  const candidates: Array<() => Promise<any>> = [
+    () => api.sch_PrimitiveWire.create(points, color, lineWidth),
+    ...flat.map((f) => () => api.sch_PrimitiveWire.create(f, color, lineWidth)),
+    ...flat.map((f) => () => api.sch_PrimitiveWire.create(f)),
+    () => api.sch_PrimitiveWire.create(points, color),
+    () => api.sch_PrimitiveWire.create(points),
+  ];
+  let lastErr: any = null;
+  for (const fn of candidates) {
+    try {
+      const r = await fn();
+      if (r) {
+        return { primitiveId: r?.getState_PrimitiveId?.() || r?.primitiveId || String(r), points };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('sch_PrimitiveWire.create returned nothing');
+}
+
+async function schCreateNetLabel(params: {
+  net: string;
+  x: number;
+  y: number;
+  orientation?: string;
+  color?: string;
+  fontSize?: number;
+}): Promise<any> {
+  const api = anyEda();
+  const cls: any = api?.sch_PrimitiveNetLabel || api?.sch_PrimitiveNetFlag;
+  if (!cls?.create) {
+    throw new Error('current EDA does not support sch_PrimitiveNetLabel/NetFlag.create');
+  }
+  const { net, x, y, orientation = 'left', color = '#555555', fontSize = 24 } = params;
+  const px = toFinite(x, 0);
+  const py = toFinite(y, 0);
+  const candidates: Array<() => Promise<any>> = [
+    () => cls.create(net, px, py, orientation, color, fontSize),
+    () => cls.create(net, px, py, orientation),
+    () => cls.create(net, px, py),
+  ];
+  let lastErr: any = null;
+  for (const fn of candidates) {
+    try {
+      const r = await fn();
+      if (r) {
+        return { primitiveId: r?.getState_PrimitiveId?.() || r?.primitiveId || String(r), net, x: px, y: py };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('sch netlabel create returned nothing');
+}
+
+async function schCreateJunction(params: { x: number; y: number }): Promise<any> {
+  const api = anyEda();
+  const cls: any = api?.sch_PrimitiveJunction;
+  if (!cls?.create) {
+    throw new Error('current EDA does not support sch_PrimitiveJunction.create');
+  }
+  const { x, y } = params;
+  const px = toFinite(x, 0);
+  const py = toFinite(y, 0);
+  const candidates: Array<() => Promise<any>> = [
+    () => cls.create(px, py),
+    () => cls.create({ x: px, y: py }),
+  ];
+  let lastErr: any = null;
+  for (const fn of candidates) {
+    try {
+      const r = await fn();
+      if (r) {
+        return { primitiveId: r?.getState_PrimitiveId?.() || r?.primitiveId || String(r), x: px, y: py };
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('sch_PrimitiveJunction.create returned nothing');
+}
+
+// ─── 诊断 v22：穷举元件 create 签名，定位「数据不符合规范」根因 ───
+async function schDiagnoseV22(params?: any): Promise<any> {
+  const api: any = anyEda();
+  const out: any = { marker: 'v22-0.1.46', comp: {}, wire: {}, netflag: {} };
+  const sym = params?.uuid || '62c78370590f48209997e237adf33548'; // D1
+  const rootLib = '0819f05c4eef4c71ace90d822a990e87';
+  const libs = [rootLib, '', sym];
+  const keys = ['symbolUuid', 'uuid'];
+  const T = 3000;
+
+  const withTimeout = (p: Promise<any>, label: string) =>
+    Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('TIMEOUT_' + T + 'ms')), T)),
+    ]);
+
+  const testCreate = async (arg1: any, label: string) => {
+    try {
+      const r: any = await withTimeout(api.sch_PrimitiveComponent.create(arg1, 300, 300, 0, false, false), label);
+      out.comp[label] = { ok: !!r, res: r ? String(r).slice(0, 200) : 'null' };
+    } catch (e: any) {
+      out.comp[label] = { ok: false, error: e?.message || String(e) };
+    }
+  };
+  const testCreateObj = async (obj: any, label: string) => {
+    try {
+      const r: any = await withTimeout(api.sch_PrimitiveComponent.create(obj), label);
+      out.comp[label] = { ok: !!r, res: r ? String(r).slice(0, 200) : 'null' };
+    } catch (e: any) {
+      out.comp[label] = { ok: false, error: e?.message || String(e) };
+    }
+  };
+
+  // 位置参数： (libraryUuid, symbolUuid/uuid, x, y, ...)
+  for (const lib of libs) {
+    for (const k of keys) {
+      const obj: any = {}; obj[k] = sym;
+      await testCreate(lib || undefined, `${k}|pos|lib=${lib.slice(0, 6)}`);
+    }
+  }
+  // 对象参数： {libraryUuid, symbolUuid/uuid, x, y, rotation, mirrored}
+  for (const lib of libs) {
+    for (const k of keys) {
+      const obj: any = { x: 300, y: 300, rotation: 0, mirrored: false };
+      if (lib) obj.libraryUuid = lib;
+      obj[k] = sym;
+      await testCreateObj(obj, `${k}|obj|lib=${lib.slice(0, 6)}`);
+    }
+  }
+
+  // 取符号后创建（fetch-then-create）：先 getSymbol 取完整符号定义，再 create
+  let fetched: any = null;
+  try {
+    fetched = await withTimeout(api.sch_PrimitiveComponent.getSymbol(rootLib, sym), 'getSymbol');
+  } catch (e: any) {
+    out.comp['getSymbol|err'] = e?.message || String(e);
+  }
+  if (!fetched) {
+    try {
+      fetched = await withTimeout(api.lib_Symbol.get(rootLib, sym, 'online'), 'lib_Symbol.get');
+    } catch (e: any) {
+      out.comp['lib_Symbol.get|err'] = e?.message || String(e);
+    }
+  }
+  if (fetched) {
+    try {
+      const r: any = await withTimeout(
+        api.sch_PrimitiveComponent.create({ ...fetched, x: 300, y: 300, rotation: 0, mirrored: false }),
+        'create|spread-obj',
+      );
+      out.comp['create|spread-obj'] = { ok: !!r, res: r ? String(r).slice(0, 200) : 'null' };
+    } catch (e: any) {
+      out.comp['create|spread-obj'] = { ok: false, error: e?.message || String(e) };
+    }
+    try {
+      const r: any = await withTimeout(
+        api.sch_PrimitiveComponent.create(fetched, 300, 300, 0, false, false),
+        'create|spread-pos',
+      );
+      out.comp['create|spread-pos'] = { ok: !!r, res: r ? String(r).slice(0, 200) : 'null' };
+    } catch (e: any) {
+      out.comp['create|spread-pos'] = { ok: false, error: e?.message || String(e) };
+    }
+    out.comp['getSymbol|keys'] = Object.keys(fetched);
+    out.comp['getSymbol|sample'] = JSON.stringify(fetched).slice(0, 600);
+    if (fetched.symbolMainId) {
+      try {
+        const r: any = await withTimeout(
+          api.sch_PrimitiveComponent.create({ libraryUuid: rootLib, symbolMainId: fetched.symbolMainId, x: 300, y: 300, rotation: 0, mirrored: false }),
+          'create|symbolMainId',
+        );
+        out.comp['create|symbolMainId'] = { ok: !!r, res: r ? String(r).slice(0, 200) : 'null' };
+      } catch (e: any) {
+        out.comp['create|symbolMainId'] = { ok: false, error: e?.message || String(e) };
+      }
+    }
+  }
+
+  // 走线点格式
+  const ptsArr = [[300, 300], [400, 300], [400, 400]];
+  const formats: Record<string, string> = {
+    jsonArr: JSON.stringify(ptsArr),
+    flat: ptsArr.map((p) => p.join(',')).join(','),
+    semi: ptsArr.map((p) => p.join(',')).join(';'),
+    nested: JSON.stringify(ptsArr.map((p) => `(${p[0]},${p[1]})`)),
+  };
+  for (const [fmt, str] of Object.entries(formats)) {
+    try {
+      const r: any = await withTimeout(api.sch_PrimitiveWire.create(str, '#008800', 1), 'wire_' + fmt);
+      out.wire[fmt] = { ok: !!r, res: r ? String(r).slice(0, 120) : 'null' };
+    } catch (e: any) {
+      out.wire[fmt] = { ok: false, error: e?.message || String(e) };
+    }
+  }
+  for (const [fmt, str] of Object.entries(formats)) {
+    try {
+      const r: any = await withTimeout(api.sch_PrimitiveWire.create({ points: str, color: '#008800', lineWidth: 1 }), 'wire_obj_' + fmt);
+      out.wire['obj_' + fmt] = { ok: !!r, res: r ? String(r).slice(0, 120) : 'null' };
+    } catch (e: any) {
+      out.wire['obj_' + fmt] = { ok: false, error: e?.message || String(e) };
+    }
+  }
+
+  // NetFlag（离页网络标号）
+  try {
+    const r: any = await withTimeout(api.sch_PrimitiveComponent.createNetFlag('AC_L', 150, 555, 0, false, false), 'netflag');
+    out.netflag.createNetFlag = { ok: !!r, res: r ? String(r).slice(0, 120) : 'null' };
+  } catch (e: any) {
+    out.netflag.createNetFlag = { ok: false, error: e?.message || String(e) };
+  }
+
+  return out;
+}
+
+// ─── 诊断 v23：用 lib_* API 取符号（含图形/定义），验证 create 能否 inline 放置 ───
+async function schDiagnoseV23(params?: any): Promise<any> {
+  const api: any = anyEda();
+  const out: any = { marker: 'v23-0.1.47', fetches: {}, libProbe: {}, createAttempts: [] };
+  const T = 8000;
+  const wt = (p: Promise<any>, label: string) =>
+    Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout:' + label)), T))]);
+  const safeStr = (v: any) => {
+    try { return JSON.stringify(v); } catch { try { return String(v); } catch { return '[unserializable]'; } }
+  };
+  const sym = params?.uuid || '62c78370590f48209997e237adf33548'; // D1
+  const lib = params?.libraryUuid || BP2861_LIB_UUID;
+
+  // 当前文档源（学习 LIB~ 组件编码格式）
+  try {
+    const src: any = await wt(api.sys_FileManager.getDocumentSource(), 'getsrc');
+    out.docSourceLen = src ? String(src).length : 0;
+    out.docSourceHead = safeStr(String(src).slice(0, 600));
+  } catch (e: any) { out.docSourceErr = e?.message || String(e); }
+
+  // lib_ 命名空间方法枚举
+  for (const n of ['lib_Symbol', 'lib_Component', 'lib_Device', 'lib_Library']) {
+    const o = api[n];
+    out.libProbe[n] = o ? Object.getOwnPropertyNames(o).filter((x: string) => typeof o[x] === 'function').slice(0, 50) : 'UNDEFINED';
+  }
+
+  // 取符号（proxy 对象不进返回值，仅存本地用于后续 create）
+  const fetched: any = {};
+  const doFetch = async (tag: string, fn: () => Promise<any>) => {
+    try {
+      const r: any = await wt(fn(), tag);
+      fetched[tag] = r;
+      out.fetches[tag] = {
+        ok: true, type: typeof r, isArr: Array.isArray(r),
+        len: Array.isArray(r) ? r.length : undefined,
+        keys: r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r).slice(0, 30) : undefined,
+        sample: safeStr(r).slice(0, 1000),
+      };
+    } catch (e: any) { out.fetches[tag] = { ok: false, error: e?.message || String(e) }; }
+  };
+  if (api.lib_Library?.getByUuid) await doFetch('lib_Library.getByUuid', () => api.lib_Library.getByUuid(lib));
+  if (api.lib_Symbol?.getByUuid) await doFetch('lib_Symbol.getByUuid', () => api.lib_Symbol.getByUuid(sym));
+  if (api.lib_Symbol?.get) {
+    await doFetch('lib_Symbol.get(sym,lib)', () => api.lib_Symbol.get(sym, lib));
+    await doFetch('lib_Symbol.get(lib,sym)', () => api.lib_Symbol.get(lib, sym));
+  }
+  if (api.lib_Component?.getByUuid) await doFetch('lib_Component.getByUuid', () => api.lib_Component.getByUuid(sym));
+  if (api.lib_Device?.getByUuid) await doFetch('lib_Device.getByUuid', () => api.lib_Device.getByUuid(sym));
+
+  // 用取到的符号对象尝试 create（多种入参形态）
+  for (const [tag, obj] of Object.entries(fetched)) {
+    if (!obj) continue;
+    const forms: Array<[string, () => Promise<any>]> = [
+      ['create|obj', () => api.sch_PrimitiveComponent.create(obj, 300, 300, 0, false, false)],
+      ['create|spread', () => api.sch_PrimitiveComponent.create({ ...obj, x: 300, y: 300, rotation: 0, mirrored: false })],
+      ['create|spread+lib', () => api.sch_PrimitiveComponent.create({ ...obj, libraryUuid: lib, symbolUuid: sym, x: 300, y: 300 })],
+    ];
+    for (const [ftag, fn] of forms) {
+      try {
+        const r: any = await wt(fn(), ftag);
+        out.createAttempts.push({ from: tag, form: ftag, ok: true, id: safeStr(r).slice(0, 160) });
+      } catch (e: any) { out.createAttempts.push({ from: tag, form: ftag, ok: false, error: e?.message || String(e) }); }
+    }
+  }
+  return out;
+}
+
+// ─── BP2861 原理图一次性绘制（重画；复用已验证几何，避免"整图灌源"不确定性） ───
+// 数据来自 tmp_relayout.ps1（已通过 bridge-check 0/0）。
+// 元件坐标 = 元件插入点；走线点 = 多边形顶点；AC 为 off-sheet 网络标号。
+
+// 公共库根 uuid（与 CLI --lib 一致）
+const BP2861_LIB_UUID = '0819f05c4eef4c71ace90d822a990e87';
+
+const BP2861_PARTS: Array<[string, string, number, number]> = [
+  ['D1',  '62c78370590f48209997e237adf33548', 180, 560], // 整流桥
+  ['C1',  '0d42c8d3948849ea8232cf767c4484c4', 330, 670], //  bulk 电容 47uF
+  ['R5',  'c7281c9cdbbe450db427b86e03926377', 260, 650], //  HV 启动 300k
+  ['U1',  '38f8986522414cc7b1f6d0dfecadf712', 440, 620], //  BP2861XJ
+  ['R1',  '823f6821cbb04f2a9d3c9fa0c262c994', 520, 720], //  CS 取样 220m
+  ['L1',  'ef294fe144674b99a42acc44e3f86ded', 620, 590], //  电感 1mH
+  ['D2',  '590c967f6e1b4c1b83917b05751b5999', 620, 460], //  续流二极管 M7
+  ['R3',  'eff3a61a6b7b46eba9491f440f28f0e8', 760, 590], //  ROVP 上 200k
+  ['R4',  '1115b8f19e43425ea6b6b953cedebe63', 760, 720], //  ROVP 下 4.3k
+  ['LED1','83e7d83ce7274fd39a824b21f1b14da7', 820, 640], //  36W LED 负载
+];
+
+// 每条走线 = [net, [[x,y],...]]
+const BP2861_NETS: Array<[string, Array<[number, number]>]> = [
+  // GND
+  ['GND',  [[210, 565], [210, 790], [800, 790], [800, 640]]],
+  ['GND',  [[350, 670], [350, 790]]],
+  ['GND',  [[395, 635], [395, 790]]],
+  ['GND',  [[540, 720], [540, 790]]],
+  ['GND',  [[780, 720], [780, 790]]],
+  // VBUS+
+  ['VBUS+',[[210, 555], [230, 555], [230, 670], [310, 670]]],
+  ['VBUS+',[[240, 650], [230, 650]]],
+  // HV
+  ['HV',   [[395, 605], [280, 605], [280, 650]]],
+  // ROVP
+  ['ROVP', [[395, 625], [780, 625], [780, 590]]],
+  ['ROVP', [[740, 720], [740, 625]]],
+  // DRAIN
+  ['DRAIN',[[600, 460], [540, 460], [540, 615], [485, 615]]],
+  ['DRAIN',[[485, 605], [540, 605]]],
+  ['DRAIN',[[600, 590], [540, 590]]],
+  // VOUT
+  ['VOUT', [[640, 460], [690, 460], [690, 590], [640, 590], [690, 590], [840, 590], [840, 640]]],
+  // CS
+  ['CS',   [[485, 635], [500, 635], [500, 720]]],
+];
+
+// AC 市电输入（off-sheet 网络标号，位于 D1 左侧）
+const BP2861_AC: Array<[string, [number, number]]> = [
+  ['AC_L', [150, 555]],
+  ['AC_N', [150, 565]],
+];
+
+// ─── 诊断 v24：穷举 sch_PrimitiveComponent 放置类方法，找到可用签名后整图绘制 ───
+async function schDiagnoseV24(params?: any): Promise<any> {
+  const api: any = anyEda();
+  const out: any = { marker: 'v24-0.1.49', ts: Date.now(), stage: 'start' };
+  const V24_OUT = `${BRIDGE_DIR}\\sch_v24_output.json`;
+  const save = async () => { try { await writeTextFile(V24_OUT, JSON.stringify(out, null, 2)); } catch { /* ignore */ } };
+  await save(); // 立即落盘确认运行（即使被 60s 限制杀掉也能确认已加载新版本）
+  const T = 4000;
+  const wt = (p: Promise<any>, tag: string) =>
+    Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), T))]);
+  const safeId = (r: any) => {
+    try {
+      return String(
+        r?.getState_PrimitiveId?.() || r?.primitiveId ||
+        (r && typeof r === 'object' ? Object.keys(r).slice(0, 6).join(',') : r),
+      ).slice(0, 80);
+    } catch { return '[?]'; }
+  };
+  const fnNames = (cls: any): string[] => {
+    if (!cls || typeof cls !== 'object') return [];
+    const set = new Set<string>();
+    let c = cls; let d = 0;
+    while (c && d < 5) {
+      for (const n of Object.getOwnPropertyNames(c)) {
+        if (n === 'constructor' || n === 'prototype') continue;
+        try { if (typeof c[n] === 'function') set.add(n); } catch { /* ignore */ }
+      }
+      c = Object.getPrototypeOf(c); d++;
+    }
+    return [...set].sort();
+  };
+
+  const cls: any = api?.sch_PrimitiveComponent;
+  if (!cls) { out.error = 'no sch_PrimitiveComponent'; await save(); return out; }
+
+  const allMethods = fnNames(cls);
+  out.allMethodCount = allMethods.length;
+  out.placementMethods = allMethods.filter((n) =>
+    /place|add|import|register|attach|insert|Cbb|Symbol|create|load|fetch/i.test(n));
+  await save(); // 枚举完成即落盘，避免 relay 超时丢失
+
+  // 在第一个已验证元件（DB1 整流桥）上穷举放置方法
+  const [pDesg, pUuid, pX, pY] = BP2861_PARTS[0];
+  const libUuid = BP2861_LIB_UUID;
+  const buildArgs = (idx: number, uuid: string, x: number, y: number): any[] => {
+    switch (idx) {
+      case 0: return [libUuid, uuid, x, y, 0, false, false];
+      case 1: return [libUuid, uuid, x, y];
+      case 2: return [{ libraryUuid: libUuid, symbolUuid: uuid, x, y }];
+      case 3: return [uuid, x, y];
+      default: return [libUuid, uuid, x, y];
+    }
+  };
+
+  out.probe = [];
+  let placement: { method: string; pattern: number } | null = null;
+  for (const m of out.placementMethods) {
+    const f = cls[m];
+    if (typeof f !== 'function') continue;
+    for (let pi = 0; pi < 4; pi++) {
+      try {
+        const r = await wt(f.apply(cls, buildArgs(pi, pUuid, pX, pY)), `${m}#${pi}`);
+        out.probe.push({ method: m, pattern: pi, ok: true, id: safeId(r) });
+        if (!placement) placement = { method: m, pattern: pi };
+        break;
+      } catch (e: any) {
+        out.probe.push({ method: m, pattern: pi, ok: false, error: (e?.message || String(e)).slice(0, 110) });
+      }
+    }
+    if (placement) break;
+    await save(); // 每个方法探测完即落盘
+  }
+  out.placement = placement;
+  await save();
+
+  if (!placement) {
+    out.conclusion = 'NO_WORKING_PLACEMENT_METHOD';
+    await save();
+    return out;
+  }
+
+  // ── 找到放置方法：清空并整图绘制 ──
+  const draw: any = { components: [], wires: [], labels: [], errors: [] };
+  try { draw.cleared = await schClearAll(); } catch (e: any) { draw.errors.push('clear:' + (e?.message || String(e))); }
+
+  const placeOne = (uuid: string, x: number, y: number) =>
+    (cls[placement!.method] as Function).apply(cls, buildArgs(placement!.pattern, uuid, x, y));
+
+  for (const [desg, uuid, x, y] of BP2861_PARTS) {
+    try {
+      const r = await wt(placeOne(uuid, x, y), 'place_' + desg);
+      draw.components.push({ desg, ok: true, id: safeId(r) });
+    } catch (e: any) {
+      draw.errors.push(`component ${desg}: ` + (e?.message || String(e)));
+    }
+    await save();
+  }
+
+  // 走线：v22 验证必须传对象点 {x,y}
+  for (const [net, pts] of BP2861_NETS) {
+    try {
+      const r = await wt(
+        api.sch_PrimitiveWire.create({ points: pts.map(([x, y]) => ({ x, y })), color: '#008800', lineWidth: 1 }),
+        'wire_' + net,
+      );
+      draw.wires.push({ net, ok: true, id: safeId(r) });
+    } catch (e: any) {
+      draw.errors.push(`wire ${net}: ` + (e?.message || String(e)));
+    }
+    await save();
+  }
+
+  // 网络标号（离页 AC 输入）：先 NetLabel 再 NetFlag 兜底
+  for (const [net, xy] of BP2861_AC) {
+    let placed = false;
+    try {
+      if (api?.sch_PrimitiveNetLabel?.create) {
+        const r = await wt(api.sch_PrimitiveNetLabel.create(net, xy[0], xy[1]), 'nl_' + net);
+        draw.labels.push({ net, ok: true, via: 'NetLabel', id: safeId(r) });
+        placed = true;
+      }
+    } catch (e: any) { draw.errors.push(`netlabel ${net}: ` + (e?.message || String(e))); }
+    if (!placed) {
+      try {
+        if (api?.sch_PrimitiveComponent?.createNetFlag) {
+          const r = await wt(api.sch_PrimitiveComponent.createNetFlag(net, xy[0], xy[1], 0, false, false), 'nf_' + net);
+          draw.labels.push({ net, ok: true, via: 'NetFlag', id: safeId(r) });
+        }
+      } catch (e: any) { draw.errors.push(`netflag ${net}: ` + (e?.message || String(e))); }
+    }
+    await save();
+  }
+
+  try { draw.drc = await runSchDrc({ strict: false }); } catch (e: any) { draw.errors.push('drc:' + (e?.message || String(e))); }
+
+  try {
+    const comps = await wt(api.sch_PrimitiveComponent.getAll(undefined, true), 'count');
+    draw.componentCount = Array.isArray(comps) ? comps.length : -1;
+    const wires = await wt(api.sch_PrimitiveWire.getAll(undefined, true), 'wcount');
+    draw.wireCount = Array.isArray(wires) ? wires.length : -1;
+  } catch (e: any) { draw.countError = e?.message || String(e); }
+
+  out.draw = draw;
+  out.conclusion = 'PLACED_VIA_' + placement.method;
+  await save();
+  return out;
+}
+
+async function schDrawBp2861(params?: { clear?: boolean; libUuid?: string }): Promise<any> {
+  const api = anyEda();
+  const libUuid = params?.libUuid || BP2861_LIB_UUID;
+  const clear = params?.clear !== false; // 默认先清空当前页
+
+  const report: any = { ok: true, components: [], wires: [], labels: [], errors: [] };
+
+  if (clear) {
+    try {
+      const cleared = await schClearAll();
+      report.cleared = cleared;
+    } catch (e: any) {
+      report.errors.push('clear: ' + (e?.message || String(e)));
+    }
+  }
+
+  // 1) 放置 10 个元件
+  for (const [designator, uuid, x, y] of BP2861_PARTS) {
+    try {
+      const r = await schCreateComponent({ libraryUuid: libUuid, uuid, x, y, rotation: 0 });
+      // 尽量设置位号（部分 EDA 版本支持 setState_Designator）
+      try {
+        const comp: any = r;
+        if (comp?.setState_Designator) comp.setState_Designator(designator);
+      } catch { /* 位号保留自动值，不致命 */ }
+      report.components.push({ designator, ...r });
+    } catch (e: any) {
+      report.errors.push(`component ${designator}: ` + (e?.message || String(e)));
+    }
+  }
+
+  // 2) 绘制走线
+  for (const [net, pts] of BP2861_NETS) {
+    const points = JSON.stringify(pts);
+    try {
+      const r = await schCreateWire({ points, color: '#008800', lineWidth: 1 });
+      report.wires.push({ net, ...r });
+    } catch (e: any) {
+      report.errors.push(`wire ${net}: ` + (e?.message || String(e)));
+    }
+  }
+
+  // 3) AC 市电输入（离页网络标号 / NetFlag）
+  for (const [net, xy] of BP2861_AC) {
+    try {
+      let r: any = null;
+      if (api?.sch_PrimitiveComponent?.createNetFlag) {
+        r = await api.sch_PrimitiveComponent.createNetFlag(net, xy[0], xy[1], 0, false, false);
+      }
+      if (!r && api?.sch_PrimitiveNetLabel?.create) {
+        r = await api.sch_PrimitiveNetLabel.create(net, xy[0], xy[1]);
+      }
+      if (!r) throw new Error('no netflag/netlabel API available');
+      report.labels.push({ net, primitiveId: r?.getState_PrimitiveId?.() || r?.primitiveId || String(r) });
+    } catch (e: any) {
+      report.errors.push(`ac ${net}: ` + (e?.message || String(e)));
+    }
+  }
+
+  // 4) 跑一次 ERC 作为自检
+  try {
+    report.drc = await runSchDrc({ strict: false });
+  } catch (e: any) {
+    report.errors.push('drc: ' + (e?.message || String(e)));
+  }
+
+  report.ok = report.errors.length === 0;
+  return report;
+}
+
+async function schClearAll(): Promise<any> {
+  const api = anyEda();
+  const deleted: Record<string, number> = { wires: 0, netlabels: 0, junctions: 0, components: 0 };
+  const targets: Array<[string, string]> = [
+    ['wires', 'sch_PrimitiveWire'],
+    ['netlabels', 'sch_PrimitiveNetLabel'],
+    ['junctions', 'sch_PrimitiveJunction'],
+    ['components', 'sch_PrimitiveComponent'],
+  ];
+  for (const [name, clsName] of targets) {
+    try {
+      const cls: any = (api as any)?.[clsName];
+      if (!cls?.getAll || !cls?.delete) continue;
+      const rows = await cls.getAll(undefined, true);
+      const ids = (Array.isArray(rows) ? rows : [])
+        .map((r: any) => getPrimitiveId(r))
+        .filter(Boolean);
+      if (ids.length) {
+        await cls.delete(ids);
+        deleted[name] = ids.length;
+      }
+    } catch {
+      // ignore per-class errors
+    }
+  }
+  return deleted;
+}
+
+async function schDiagnose(params: { uuids?: string[] } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const keys = api ? Object.keys(api) : [];
+  const schKeys = keys.filter((k) => /sch/i.test(k));
+  out.schNamespaces = schKeys;
+  const fnNames = (cls: any) => {
+    if (!cls) return [];
+    const set = new Set<string>();
+    let c = cls;
+    let d = 0;
+    while (c && d < 4) {
+      for (const n of Object.getOwnPropertyNames(c)) {
+        if (n === 'constructor' || n === 'prototype') continue;
+        try { if (typeof c[n] === 'function') set.add(n); } catch { /* ignore */ }
+      }
+      c = Object.getPrototypeOf(c);
+      d++;
+    }
+    return [...set].sort();
+  };
+  out.componentMethods = fnNames(api?.sch_PrimitiveComponent);
+  out.wireMethods = fnNames(api?.sch_PrimitiveWire);
+  out.textMethods = fnNames(api?.sch_PrimitiveText);
+  out.busMethods = fnNames(api?.sch_PrimitiveBus);
+  out.documentMethods = fnNames(api?.sch_Document);
+  out.netMethods = fnNames(api?.sch_Net);
+  // scan all sch classes for netlabel/flag/junction/port related methods
+  out.netRelated = {};
+  for (const k of schKeys) {
+    const m = fnNames((api as any)[k]).filter((n) =>
+      /NetLabel|NetFlag|Junction|Flag|Label|Port|Power|Ground|ShortCircuit/i.test(n),
+    );
+    if (m.length) out.netRelated[k] = m;
+  }
+  // dump create source signatures (most valuable)
+  const sig = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 400 ? s.slice(0, 400) : s };
+    } catch (e: any) {
+      return { error: e?.message || String(e) };
+    }
+  };
+  out.createSig = {
+    component: sig(api?.sch_PrimitiveComponent, 'create'),
+    wire: sig(api?.sch_PrimitiveWire, 'create'),
+    text: sig(api?.sch_PrimitiveText, 'create'),
+    document: sig(api?.sch_Document, 'create'),
+  };
+  out.attempts = [];
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const u = (params.uuids || []).filter(Boolean);
+  if (u.length >= 1) {
+    const sources = [
+      { libraryUuid: u[0], uuid: u[1] || u[0] },
+      { uuid: u[1] || u[0], libraryUuid: u[0] },
+      { libraryUuid: u[0], symbolUuid: u[1] || u[0] },
+      { uuid: u[0] },
+    ];
+    for (const src of sources) {
+      try {
+        const r = await Promise.race([
+          api.sch_PrimitiveComponent.create(src, 300, 300, 0, false, false),
+          timeout(8000, 'create'),
+        ]);
+        out.attempts.push({ src, ok: true, id: r?.getState_PrimitiveId?.() || String(r) });
+      } catch (e: any) {
+        out.attempts.push({ src, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV2(params: {
+  libEntry?: string;
+  netLabelText?: string;
+  netLabelX?: number;
+  netLabelY?: number;
+} = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const fnNames = (cls: any) => {
+    if (!cls) return [];
+    const set = new Set<string>();
+    let c = cls;
+    let d = 0;
+    while (c && d < 4) {
+      for (const n of Object.getOwnPropertyNames(c)) {
+        if (n === 'constructor' || n === 'prototype') continue;
+        try { if (typeof c[n] === 'function') set.add(n); } catch { /* ignore */ }
+      }
+      c = Object.getPrototypeOf(c);
+      d++;
+    }
+    return [...set].sort();
+  };
+  const sig = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 300 ? s.slice(0, 300) : s };
+    } catch (e: any) { return { error: e?.message || String(e) }; }
+  };
+  out.dmt_Schematic = fnNames(api?.dmt_Schematic);
+  out.sch_Utils = fnNames(api?.sch_Utils);
+  out.attributeMethods = fnNames(api?.sch_PrimitiveAttribute);
+  out.createNetLabelSig = sig(api?.sch_PrimitiveAttribute, 'createNetLabel');
+  out.createNetFlagSig = sig(api?.sch_PrimitiveComponent, 'createNetFlag');
+  out.createNetPortSig = sig(api?.sch_PrimitiveComponent, 'createNetPort');
+
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+
+  // ---- component source schema probing ----
+  out.componentProbe = [];
+  const entry = params.libEntry || '';
+  const gge = entry.match(/gge[a-f0-9]+/);
+  const hex32 = entry.match(/[0-9a-f]{32}/g) || [];
+  const libUuid = gge ? gge[0] : '';
+  const symUuid = hex32[0] || '';
+  const footUuid = hex32[1] || '';
+  const symStart = entry.indexOf('#@$');
+  const symData = symStart >= 0 ? entry.slice(symStart) : '';
+  const primitives = symData ? symData.split('#@$').filter(Boolean) : [];
+  out.parsed = { libUuid, symUuid, footUuid, primCount: primitives.length };
+  const newUuid = () => 'u' + Math.random().toString(16).slice(2, 10) + Date.now().toString(16);
+  const candidates: any[] = [
+    { uuid: symUuid, libraryUuid: libUuid, convertFlag: 0, head: { uuid: symUuid }, canvas: 'CA~200~200~#FFFFFF~yes~#CCCCCC~5~200~200~line~5~pixel~5~0~0', shape: primitives, tail: {} },
+    { uuid: newUuid(), libraryUuid: libUuid, convertFlag: 0, head: { uuid: newUuid() }, canvas: 'CA~200~200~#FFFFFF~yes~#CCCCCC~5~200~200~line~5~pixel~5~0~0', shape: primitives, tail: {} },
+    { libraryUuid: libUuid, uuid: symUuid, convertFlag: 0, shape: primitives, package: 'Fuse', nameAlias: 'Fuse 1A' },
+    { uuid: symUuid, libraryUuid: libUuid, convertFlag: 0, shape: primitives },
+    { dataStr: entry },
+  ];
+  if (api?.sch_PrimitiveComponent?.create && candidates.length) {
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const r = await Promise.race([
+          api.sch_PrimitiveComponent.create(candidates[i], 300, 300, 0, false, false),
+          timeout(8000, 'c' + i),
+        ]);
+        out.componentProbe.push({ i, ok: true, id: r?.getState_PrimitiveId?.() || String(r) });
+      } catch (e: any) {
+        out.componentProbe.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+
+  // ---- net label probe ----
+  out.netLabelProbe = [];
+  const nl = params.netLabelText || 'TEST';
+  const nx = toFinite(params.netLabelX, 300);
+  const ny = toFinite(params.netLabelY, 200);
+  if (api?.sch_PrimitiveAttribute?.createNetLabel) {
+    const nlCands: Array<() => Promise<any>> = [
+      () => api.sch_PrimitiveAttribute.createNetLabel(nl, nx, ny, 0, '#000000', 9),
+      () => api.sch_PrimitiveAttribute.createNetLabel(nl, nx, ny),
+      () => api.sch_PrimitiveAttribute.createNetLabel({ net: nl, x: nx, y: ny }),
+    ];
+    for (let i = 0; i < nlCands.length; i++) {
+      try {
+        const r = await Promise.race([nlCands[i](), timeout(8000, 'nl' + i)]);
+        out.netLabelProbe.push({ i, ok: true, id: r?.getState_PrimitiveId?.() || String(r) });
+      } catch (e: any) {
+        out.netLabelProbe.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+
+  // ---- net flag probe (power/ground) ----
+  out.netFlagProbe = [];
+  if (api?.sch_PrimitiveComponent?.createNetFlag) {
+    const pw = api.sch_PrimitiveComponent.netFlagComponentUuid_Power;
+    const flCands: Array<() => Promise<any>> = [
+      () => api.sch_PrimitiveComponent.createNetFlag(pw, 200, 200, 0, false, false),
+      () => api.sch_PrimitiveComponent.createNetFlag(pw, 200, 200),
+    ];
+    for (let i = 0; i < flCands.length; i++) {
+      try {
+        const r = await Promise.race([flCands[i](), timeout(8000, 'fl' + i)]);
+        out.netFlagProbe.push({ i, ok: true, id: r?.getState_PrimitiveId?.() || String(r) });
+      } catch (e: any) {
+        out.netFlagProbe.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV3(params: { libEntry?: string } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sig = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 200 ? s.slice(0, 200) : s };
+    } catch (e: any) { return { error: e?.message || String(e) }; }
+  };
+  const entry = params.libEntry || '';
+  const gge = entry.match(/gge[a-f0-9]+/);
+  const hex32 = entry.match(/[0-9a-f]{32}/g) || [];
+  const libUuid = gge ? gge[0] : '';
+  const symUuid = hex32[0] || '';
+  out.uuids = { libUuid, symUuid };
+
+  // getComponentDetail: try both arg orders
+  out.detail = {};
+  if (api?.sch_PrimitiveComponent?.getComponentDetail) {
+    for (const [a, b, tag] of [
+      [libUuid, symUuid, 'lib_uuid'],
+      [symUuid, libUuid, 'uuid_lib'],
+    ]) {
+      try {
+        const d = await Promise.race([
+          api.sch_PrimitiveComponent.getComponentDetail(a, b),
+          timeout(10000, 'detail_' + tag),
+        ]);
+        out.detail[tag] = d;
+      } catch (e: any) {
+        out.detail[tag + '_err'] = e?.message || String(e);
+      }
+    }
+  }
+
+  // if any detail returned, try create with it
+  out.detailCreate = [];
+  const detailSrc = out.detail?.lib_uuid || out.detail?.uuid_lib;
+  if (detailSrc && api?.sch_PrimitiveComponent?.create) {
+    const srcs = [detailSrc, { ...detailSrc, uuid: 'u' + Math.random().toString(16).slice(2, 10) }];
+    for (let i = 0; i < srcs.length; i++) {
+      try {
+        const r = await Promise.race([
+          api.sch_PrimitiveComponent.create(srcs[i], 300, 300, 0, false, false),
+          timeout(8000, 'dc' + i),
+        ]);
+        out.detailCreate.push({ i, ok: true, id: r?.getState_PrimitiveId?.() || String(r) });
+      } catch (e: any) {
+        out.detailCreate.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+
+  out.createCbbSymbolSig = sig(api?.sch_PrimitiveComponent, 'createCbbSymbol');
+  out.placeSymbolWithMouseSig = sig(api?.sch_PrimitiveComponent, 'placeSymbolWithMouse');
+  return out;
+}
+
+async function schDiagnoseV4(_params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const keys = Object.keys(api || {});
+  const fnNames = (cls: any) => {
+    if (!cls || typeof cls !== 'object') return [];
+    const set = new Set<string>();
+    let c = cls;
+    let d = 0;
+    while (c && d < 5) {
+      for (const n of Object.getOwnPropertyNames(c)) {
+        if (n === 'constructor' || n === 'prototype') continue;
+        try { if (typeof c[n] === 'function') set.add(n); } catch { /* ignore */ }
+      }
+      c = Object.getPrototypeOf(c);
+      d++;
+    }
+    return [...set].sort();
+  };
+  out.topLevelKeys = keys.filter((k) =>
+    /ymbol|ibrary|evice|omponent|chematic|ocument|roject/i.test(k),
+  );
+  out.relevantNamespaces = {};
+  for (const k of keys) {
+    if (/ymbol|ibrary|evice|omponent|chematic|ocument|roject/i.test(k)) {
+      const m = fnNames((api as any)[k]).filter((n) =>
+        /ymbol|ibrary|mport|dd|evice|omponent|chematic|ocument|roject|load|insert|create|register|fetch|search|get/i.test(n),
+      );
+      if (m.length) out.relevantNamespaces[k] = m;
+    }
+  }
+  // also scan every namespace for addSymbol/importSymbol/registerSymbol etc.
+  out.symbolLoaders = {};
+  for (const k of keys) {
+    const m = fnNames((api as any)[k]).filter((n) =>
+      /addSymbol|importSymbol|registerSymbol|addDevice|importDevice|addComponent|loadSymbol|fetchSymbol|searchSymbol/i.test(n),
+    );
+    if (m.length) out.symbolLoaders[k] = m;
+  }
+  return out;
+}
+
+async function schDiagnoseV5(params: { libEntry?: string } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const dump = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 300 ? s.slice(0, 300) : s };
+    } catch (e: any) { return { error: e?.message || String(e) }; }
+  };
+  out.libSymbolCreateSig = dump(api?.lib_Symbol, 'create');
+  out.libSymbolGetSig = dump(api?.lib_Symbol, 'get');
+  out.libDeviceGetSig = dump(api?.lib_Device, 'get');
+
+  const entry = params.libEntry || '';
+  const gge = entry.match(/gge[a-f0-9]+/);
+  const hex32 = entry.match(/[0-9a-f]{32}/g) || [];
+  const libraryUuid = gge ? gge[0] : '';
+  const symbolUuid = hex32[0] || '';
+  out.uuids = { libraryUuid, symbolUuid };
+
+  // 1) try lib_Symbol.get (read existing symbol from project lib)
+  out.getSymbol = {};
+  if (api?.lib_Symbol?.get) {
+    for (const [a, b, tag] of [
+      [libraryUuid, symbolUuid, 'lib_uuid'],
+      [symbolUuid, libraryUuid, 'uuid_lib'],
+    ]) {
+      try {
+        const d = await Promise.race([api.lib_Symbol.get(a, b), timeout(10000, 'get_' + tag)]);
+        out.getSymbol[tag] = d;
+      } catch (e: any) { out.getSymbol[tag + '_err'] = e?.message || String(e); }
+    }
+  }
+
+  // 2) parse embedded primitives
+  const symStart = entry.indexOf('#@$');
+  const symData = symStart >= 0 ? entry.slice(symStart) : '';
+  const primitives = symData ? symData.split('#@$').filter(Boolean) : [];
+  out.primCount = primitives.length;
+
+  // 3) try lib_Symbol.create to register symbol into project lib
+  out.symbolCreate = [];
+  const candidates: any[] = [
+    { libraryUuid, uuid: symbolUuid, convertFlag: 0, head: { uuid: symbolUuid }, canvas: 'CA~200~200~#FFFFFF~yes~#CCCCCC~5~200~200~line~5~pixel~5~0~0', shape: primitives, tail: {} },
+    { libraryUuid, uuid: symbolUuid, shape: primitives },
+    { uuid: symbolUuid, head: {}, canvas: 'CA~200~200~#FFFFFF~yes~#CCCCCC~5~200~200~line~5~pixel~5~0~0', shape: primitives, tail: {} },
+  ];
+  if (api?.lib_Symbol?.create) {
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const r = await Promise.race([api.lib_Symbol.create(candidates[i]), timeout(8000, 'sc' + i)]);
+        out.symbolCreate.push({ i, ok: true, result: String(r) });
+        // immediately try component create with registered uuid
+        try {
+          const c = await Promise.race([
+            api.sch_PrimitiveComponent.create({ libraryUuid, uuid: symbolUuid }, 300, 300, 0, false, false),
+            timeout(8000, 'cc' + i),
+          ]);
+          out.symbolCreate.push({ i, componentOk: true, id: c?.getState_PrimitiveId?.() || String(c) });
+        } catch (e: any) { out.symbolCreate.push({ i, componentErr: e?.message || String(e) }); }
+      } catch (e: any) {
+        out.symbolCreate.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV6(params: { libEntry?: string } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const dump = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 360 ? s.slice(0, 360) : s };
+    } catch (e: any) { return { error: e?.message || String(e) }; }
+  };
+  out.updateDocSrcSig = dump(api?.lib_Symbol, 'updateDocumentSource');
+  out.importChangesSig = dump(api?.sch_Document, 'importChanges');
+  out.symbolSearchSig = dump(api?.lib_Symbol, 'search');
+
+  const entry = params.libEntry || '';
+  const gge = entry.match(/gge[a-f0-9]+/);
+  const hex32 = entry.match(/[0-9a-f]{32}/g) || [];
+  const libraryUuid = gge ? gge[0] : '';
+  const symbolUuid = hex32[0] || '';
+  out.uuids = { libraryUuid, symbolUuid };
+
+  const symStart = entry.indexOf('#@$');
+  const symData = symStart >= 0 ? entry.slice(symStart) : '';
+
+  // ---- path A: create empty symbol, then updateDocumentSource with graphics ----
+  out.pathA = {};
+  if (api?.lib_Symbol?.create && api?.lib_Symbol?.updateDocumentSource) {
+    let newSymUuid: any = null;
+    try {
+      const created = await Promise.race([
+        api.lib_Symbol.create(libraryUuid, 'F1_Fuse', '0', 0, 'fuse symbol'),
+        timeout(10000, 'A_create'),
+      ]);
+      out.pathA.createReturn = created;
+      // created may be string uuid or object
+      if (typeof created === 'string') newSymUuid = created;
+      else if (created && created.uuid) newSymUuid = created.uuid;
+      else if (created && created.symbolUuid) newSymUuid = created.symbolUuid;
+    } catch (e: any) { out.pathA.createErr = e?.message || String(e); }
+
+    if (newSymUuid) {
+      // try updateDocumentSource with the embedded graphics in a few formats
+      const docCands: any[] = [
+        symData,                                   // raw "#@$T~...#@$R~...#@$P~..."
+        entry,                                     // whole LIB entry
+        { head: {}, canvas: 'CA~200~200~#FFFFFF~yes~#CCCCCC~5~200~200~line~5~pixel~5~0~0', shape: symData.split('#@$').filter(Boolean), tail: {} },
+      ];
+      out.pathA.updates = [];
+      for (let i = 0; i < docCands.length; i++) {
+        try {
+          const u = await Promise.race([
+            api.lib_Symbol.updateDocumentSource(newSymUuid, libraryUuid, docCands[i]),
+            timeout(10000, 'A_upd' + i),
+          ]);
+          out.pathA.updates.push({ i, ok: true, result: String(u) });
+          // try placing the component now
+          try {
+            const c = await Promise.race([
+              api.sch_PrimitiveComponent.create({ libraryUuid, uuid: newSymUuid }, 300, 300, 0, false, false),
+              timeout(8000, 'A_c' + i),
+            ]);
+            out.pathA.updates.push({ i, componentOk: true, id: c?.getState_PrimitiveId?.() || String(c) });
+          } catch (e: any) { out.pathA.updates.push({ i, componentErr: e?.message || String(e) }); }
+        } catch (e: any) { out.pathA.updates.push({ i, ok: false, error: e?.message || String(e) }); }
+      }
+    }
+  }
+
+  // ---- path B: try sch_Document.importChanges with the BP2861 shape array ----
+  out.pathB = {};
+  if (api?.sch_Document?.importChanges) {
+    const shape: string[] = Array.isArray((params as any).shape) ? (params as any).shape : [];
+    out.pathB.shapeLen = shape.length;
+    const bCands: any[] = [
+      { shape },
+      shape,
+      { source: { shape } },
+    ];
+    for (let i = 0; i < bCands.length; i++) {
+      try {
+        const r = await Promise.race([api.sch_Document.importChanges(bCands[i]), timeout(10000, 'B' + i)]);
+        out.pathB['c' + i] = { ok: true, result: String(r) };
+      } catch (e: any) { out.pathB['c' + i] = { ok: false, error: e?.message || String(e) }; }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV7(params: { doc?: any } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const dump = (cls: any, name: string) => {
+    try {
+      const f = cls?.[name] || cls?.prototype?.[name];
+      if (!f) return null;
+      const s = String(f);
+      return { length: f.length, src: s.length > 400 ? s.slice(0, 400) : s };
+    } catch (e: any) { return { error: e?.message || String(e) }; }
+  };
+  out.createSchematicSig = dump(api?.dmt_Schematic, 'createSchematic');
+  out.copySchematicSig = dump(api?.dmt_Schematic, 'copySchematic');
+  out.modifySchematicNameSig = dump(api?.dmt_Schematic, 'modifySchematicName');
+
+  const doc = (params as any).doc || {};
+  out.docKeys = Object.keys(doc);
+
+  out.attempts = [];
+  const cands: any[] = [
+    { doc },                                   // full doc object
+    { source: doc },                           // wrapped
+    { document: doc },
+    doc,                                       // plain
+  ];
+  if (api?.dmt_Schematic?.createSchematic) {
+    for (let i = 0; i < cands.length; i++) {
+      try {
+        const r = await Promise.race([
+          api.dmt_Schematic.createSchematic(cands[i]),
+          timeout(12000, 'cs' + i),
+        ]);
+        out.attempts.push({ i, ok: true, result: String(r), id: r?.uuid || r?.id || (typeof r === 'string' ? r : undefined) });
+      } catch (e: any) {
+        out.attempts.push({ i, ok: false, error: e?.message || String(e) });
+      }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV8(params: { doc?: any } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const call = async (fn: any, arg: any, tag: string) => {
+    try { return { ok: true, result: await Promise.race([fn(arg), timeout(12000, tag)]) }; }
+    catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  const doc: any = (params as any).doc || {};
+
+  const listSchematics = async () => {
+    try { return await api.dmt_Schematic.getAllSchematicsInfo(); } catch (e: any) { return 'ERR:' + (e?.message || String(e)); }
+  };
+  const countPrims = async () => {
+    const r: any = {};
+    try { r.components = (await api.sch_PrimitiveComponent.getAll()).length; } catch (e: any) { r.componentsErr = e?.message; }
+    try { r.netlabels = (await api.sch_PrimitiveAttribute.getAll()).length; } catch (e: any) { r.netlabelsErr = e?.message; }
+    return r;
+  };
+
+  out.before = { schematics: await listSchematics(), prims: await countPrims() };
+
+  // try createSchematic with the doc as the direct param
+  out.create = await call(api.dmt_Schematic.createSchematic, doc, 'create');
+
+  out.after = { schematics: await listSchematics(), prims: await countPrims() };
+  return out;
+}
+
+async function schDiagnoseV9(params: { shape?: string[]; doc?: any } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const call = async (fn: any, arg: any, tag: string) => {
+    try { return { ok: true, result: String(await Promise.race([fn(arg), timeout(12000, tag)])) }; }
+    catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
+  };
+  const shape: string[] = Array.isArray((params as any).shape) ? (params as any).shape : [];
+  const doc: any = (params as any).doc || {};
+
+  // ---- enumerate ALL classes & their methods (incl. prototype chain) ----
+  const allKeys = Object.keys(api);
+  out.classes = allKeys;
+  out.methodNames = {};
+  for (const cls of allKeys) {
+    if (!/^(sch_|dmt_|lib_|pcb_|eda_)/i.test(cls)) continue;
+    const names = new Set<string>();
+    let obj: any = api[cls];
+    try {
+      while (obj && obj !== Object.prototype) {
+        for (const n of Object.getOwnPropertyNames(obj)) names.add(n);
+        obj = Object.getPrototypeOf(obj);
+      }
+    } catch { /* ignore */ }
+    out.methodNames[cls] = [...names].filter(n => n !== 'constructor' && typeof api[cls]?.[n] === 'function');
+  }
+
+  // ---- dump source of promising methods on key classes ----
+  const keyClasses = ['sch_Document', 'dmt_Schematic', 'dmt_Project', 'sch_PrimitiveComponent'];
+  const want = /(shape|source|content|document|import|load|replace|set|update|open|parse|export|create|apply|insert)/i;
+  out.sigs = {};
+  for (const cls of keyClasses) {
+    const obj = api[cls];
+    if (!obj) continue;
+    const seen = new Set<string>();
+    let o = obj;
+    try {
+      while (o && o !== Object.prototype) {
+        for (const n of Object.getOwnPropertyNames(o)) {
+          if (n === 'constructor' || seen.has(n) || !want.test(n)) { seen.add(n); continue; }
+          try {
+            const s = String(obj[n]);
+            if (s.length > 20) out.sigs[cls + '.' + n] = s.length > 280 ? s.slice(0, 280) : s;
+          } catch { /* ignore */ }
+          seen.add(n);
+        }
+        o = Object.getPrototypeOf(o);
+      }
+    } catch { /* ignore */ }
+  }
+
+  // ---- try the most likely "whole-document write" entry points on sch_Document ----
+  out.tries = [];
+  const sd: any = api.sch_Document;
+  if (sd) {
+    const candidates: Array<[string, any[]]> = [
+      ['setShape', [shape]],
+      ['setShape', [{ shape }]],
+      ['setDocumentSource', [doc]],
+      ['setDocumentSource', [{ source: doc }]],
+      ['setSource', [doc]],
+      ['replaceContent', [doc]],
+      ['replaceContent', [{ shape }]],
+      ['updateDocument', [doc]],
+      ['setData', [doc]],
+      ['loadDocument', [doc]],
+      ['setShapeArray', [shape]],
+    ];
+    for (const [m, args] of candidates) {
+      if (typeof sd[m] === 'function') {
+        const r = await call(sd[m], args[0], 'sd_' + m);
+        out.tries.push({ method: m, argType: typeof args[0], ...r });
+      }
+    }
+  }
+  // count after
+  try { out.afterComponents = (await api.sch_PrimitiveComponent.getAll()).length; } catch (e: any) { out.afterComponentsErr = e?.message; }
+  return out;
+}
+
+async function schDiagnoseV10(params: { components?: any[] } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const call = async (fn: any, args: any[], tag: string) => {
+    try {
+      const res = await Promise.race([fn(...args), timeout(12000, tag)]);
+      return { ok: true, result: String(res), raw: res };
+    } catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
+  };
+
+  const comps: any[] = Array.isArray((params as any).components) ? (params as any).components : [];
+  out.onlineCheck = await call(api.lib_Symbol.get, [comps[0]?.libraryUuid, comps[0]?.symbolUuid], 'online');
+
+  out.creates = [];
+  for (let i = 0; i < comps.length; i++) {
+    const c = comps[i];
+    const r = await call(
+      api.sch_PrimitiveComponent.create,
+      [c.libraryUuid, c.symbolUuid, c.x, c.y, 0, false, false, false],
+      'create' + i,
+    );
+    r.index = i;
+    r.ref = c.ref;
+    out.creates.push(r);
+  }
+
+  try { out.afterCount = (await api.sch_PrimitiveComponent.getAll()).length; } catch (e: any) { out.afterCountErr = e?.message; }
+
+  // cleanup: delete everything we just created so the page stays clean
+  try {
+    const all: any[] = await api.sch_PrimitiveComponent.getAll();
+    out.cleanupDeleted = 0;
+    for (const c of all) {
+      const id = c?.getState_PrimitiveId ? c.getState_PrimitiveId() : (c?.uuid || c);
+      try { await api.sch_PrimitiveComponent.delete(id); out.cleanupDeleted++; } catch { /* ignore */ }
+    }
+    out.afterCount2 = (await api.sch_PrimitiveComponent.getAll()).length;
+  } catch (e: any) { out.cleanupErr = e?.message; }
+  return out;
+}
+
+async function schDiagnoseV11(_params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const call = async (fn: any, args: any[], tag: string) => {
+    try {
+      const res = await Promise.race([fn(...args), timeout(15000, tag)]);
+      return {
+        ok: true,
+        isArray: Array.isArray(res),
+        len: Array.isArray(res) ? res.length : undefined,
+        sample: res == null ? 'null'
+          : typeof res === 'object' ? JSON.stringify(res).slice(0, 500)
+          : String(res).slice(0, 500),
+      };
+    } catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
+  };
+
+  out.classes = Object.keys(api);
+
+  // ---- online checks: standard library queries ----
+  out.searchResistor = await call(api.lib_Symbol.search, ['resistor', '', 1, 20], 'searchResistor');
+  out.searchR = await call(api.lib_Symbol.search, ['R', '', 1, 5], 'searchR');
+  out.getDeviceByLcsc = await call(api.lib_Device.getByLcscIds, [['C25804']], 'lcsc');
+
+  // ---- enumerate file/project related classes ----
+  const fileClasses = out.classes.filter((c: string) =>
+    /^(sys_|dmt_|eda_)/i.test(c) && /(file|project|editor|storage|dialog|document|library)/i.test(c));
+  out.fileClasses = fileClasses;
+  out.fileClassMethods = {};
+  for (const cls of fileClasses) {
+    const names = new Set<string>();
+    let o: any = api[cls];
+    try {
+      while (o && o !== Object.prototype) {
+        for (const n of Object.getOwnPropertyNames(o)) names.add(n);
+        o = Object.getPrototypeOf(o);
+      }
+    } catch { /* ignore */ }
+    out.fileClassMethods[cls] = [...names].filter(n => n !== 'constructor' && typeof api[cls]?.[n] === 'function');
+  }
+  return out;
+}
+
+async function schDiagnoseV12(params: { shape?: string[]; doc?: any } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const dumpSig = (cls: string, m: string) => {
+    try { const s = String(api[cls]?.[m]); return s.length > 450 ? s.slice(0, 450) : s; }
+    catch (e: any) { return 'ERR:' + (e?.message || String(e)); }
+  };
+  const shape: string[] = Array.isArray((params as any).shape) ? (params as any).shape : [];
+  const doc: any = (params as any).doc || {};
+
+  out.setDocSrcSig = dumpSig('sys_FileManager', 'setDocumentSource');
+  out.getDocSrcSig = dumpSig('sys_FileManager', 'getDocumentSource');
+  out.importProjSig = dumpSig('sys_FileManager', 'importProjectByProjectFile');
+
+  // inspect current document source format
+  try {
+    const cur: any = await Promise.race([api.sys_FileManager.getDocumentSource(), timeout(15000, 'getDocSrc')]);
+    out.curDocSrc = {
+      type: typeof cur,
+      isArray: Array.isArray(cur),
+      len: Array.isArray(cur) ? cur.length : undefined,
+      keys: cur && typeof cur === 'object' && !Array.isArray(cur) ? Object.keys(cur) : undefined,
+      sample: cur == null ? 'null'
+        : typeof cur === 'object' ? JSON.stringify(cur).slice(0, 700)
+        : String(cur).slice(0, 700),
+    };
+  } catch (e: any) { out.curDocSrcErr = e?.message || String(e); }
+
+  // current project
+  try {
+    const p: any = await Promise.race([api.dmt_Project.getCurrentProjectInfo(), timeout(15000, 'curProj')]);
+    out.curProj = { type: typeof p, sample: p == null ? 'null' : (typeof p === 'object' ? JSON.stringify(p).slice(0, 400) : String(p).slice(0, 400)) };
+  } catch (e: any) { out.curProjErr = e?.message || String(e); }
+
+  // try setDocumentSource with BP2861 full doc in several formats
+  out.tries = [];
+  const fm: any = api.sys_FileManager;
+  const cands: Array<[string, any[]]> = [
+    ['setDocumentSource', [doc]],
+    ['setDocumentSource', [{ source: doc }]],
+    ['setDocumentSource', [{ source: shape }]],
+    ['setDocumentSource', [{ shape }]],
+    ['setDocumentSource', [shape]],
+  ];
+  for (const [m, args] of cands) {
+    if (typeof fm?.[m] === 'function') {
+      try {
+        const r = await Promise.race([fm[m](...args), timeout(15000, 't_' + m)]);
+        out.tries.push({ m, argType: typeof args[0], ok: true, result: String(r).slice(0, 300) });
+      } catch (e: any) { out.tries.push({ m, argType: typeof args[0], ok: false, error: e?.message || String(e) }); }
+    }
+  }
+
+  try { out.afterComponents = (await api.sch_PrimitiveComponent.getAll()).length; } catch (e: any) { out.afterComponentsErr = e?.message; }
+  return out;
+}
+
+async function schDiagnoseV13(params: { projectFile?: any } = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const pf: any = (params as any).projectFile;
+
+  out.pfKeys = pf ? Object.keys(pf) : 'NO_PROJECT_FILE';
+  out.pfDocType = pf?.docType;
+  out.pfSchematics = pf?.schematics?.length;
+  out.pfShapeLen = pf?.schematics?.[0]?.dataStr?.shape?.length;
+
+  // try importProjectByProjectFile with the project file object, then stringified
+  out.imports = [];
+  const fm: any = api.sys_FileManager;
+  const cands: any[] = [pf, JSON.stringify(pf)];
+  for (let i = 0; i < cands.length; i++) {
+    try {
+      const r: any = await Promise.race([
+        fm.importProjectByProjectFile(cands[i]),
+        timeout(30000, 'imp' + i),
+      ]);
+      out.imports.push({
+        i,
+        argType: typeof cands[i],
+        ok: true,
+        result: String(r).slice(0, 400),
+        rawKeys: r && typeof r === 'object' ? Object.keys(r) : undefined,
+      });
+    } catch (e: any) { out.imports.push({ i, argType: typeof cands[i], ok: false, error: e?.message || String(e) }); }
+  }
+
+  // after: what is the current project now?
+  try {
+    const p: any = await Promise.race([api.dmt_Project.getCurrentProjectInfo(), timeout(15000, 'curProj')]);
+    out.afterProj = {
+      name: p?.name || p?.friendlyName,
+      schematicCount: p?.data?.length,
+      sample: p == null ? 'null' : (typeof p === 'object' ? JSON.stringify(p).slice(0, 300) : String(p).slice(0, 300)),
+    };
+  } catch (e: any) { out.afterProjErr = e?.message || String(e); }
+
+  // after: components in current schematic page
+  try { out.afterComponents = (await api.sch_PrimitiveComponent.getAll()).length; } catch (e: any) { out.afterComponentsErr = e?.message; }
+  return out;
+}
+
+async function schDiagnoseV14(_params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  let list: any;
+  try { list = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]); }
+  catch (e: any) { out.listErr = e?.message || String(e); return out; }
+  out.rawList = list;
+  const arr: any[] = Array.isArray(list) ? list : (list?.data || []);
+  out.pageCount = arr.length;
+
+  out.pages = [];
+  for (const s of arr) {
+    const uuid: string = s?.uuid || s;
+    const entry: any = { uuid, name: s?.name, title: s?.head?.title || s?.title };
+    // switch to this schematic page
+    try {
+      if (api.dmt_EditorControl?.openDocument) {
+        await Promise.race([api.dmt_EditorControl.openDocument(uuid), timeout(10000, 'open_' + uuid)]);
+      } else if (api.dmt_Schematic?.switchToSchematic) {
+        await Promise.race([api.dmt_Schematic.switchToSchematic(uuid), timeout(10000, 'sw_' + uuid)]);
+      }
+      await sleep(1500);
+      const comps: any[] = await api.sch_PrimitiveComponent.getAll();
+      entry.components = comps.length;
+      const nets: any[] = await api.sch_PrimitiveNetLabel.getAll().catch(() => []);
+      entry.netLabels = nets.length;
+      const wires: any[] = await api.sch_PrimitiveWire.getAll().catch(() => []);
+      entry.wires = wires.length;
+    } catch (e: any) { entry.err = e?.message || String(e); }
+    out.pages.push(entry);
+  }
+  return out;
+}
+
+async function schDiagnoseV15(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const pf: any = (params as any).projectFile;
+  out.pfDocType = pf?.docType;
+  out.pfSchematics = pf?.schematics?.length;
+
+  // 1) import the project file (object first, then stringified fallback)
+  const fm: any = api.sys_FileManager;
+  const cands: any[] = [pf, typeof pf === 'string' ? pf : JSON.stringify(pf)];
+  out.imports = [];
+  for (let i = 0; i < cands.length; i++) {
+    try {
+      const r: any = await Promise.race([
+        fm.importProjectByProjectFile(cands[i]),
+        timeout(30000, 'imp' + i),
+      ]);
+      out.imports.push({ i, ok: true, result: String(r).slice(0, 400) });
+      if (i === 0 && r !== false && r !== undefined && !String(r).includes('fail')) break;
+    } catch (e: any) {
+      out.imports.push({ i, ok: false, error: e?.message || String(e) });
+    }
+  }
+
+  await sleep(2500);
+
+  // 2) list all schematic pages (collect real page uuids, NOT schematic uuids)
+  let list: any;
+  try {
+    list = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+  } catch (e: any) {
+    out.listErr = e?.message || String(e);
+    return out;
+  }
+  const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+  out.schemCount = schems.length;
+
+  const pages: any[] = [];
+  for (const s of schems) {
+    const spages: any[] = s?.page || [];
+    for (const p of spages) {
+      pages.push({
+        schematicUuid: s.uuid,
+        pageUuid: p.uuid,
+        name: p.name,
+        title: p?.titleBlockData?.title,
+      });
+    }
+  }
+  out.pageCount = pages.length;
+
+  // 3) per page: open the real page uuid, then count primitives
+  out.pages = [];
+  for (const pg of pages) {
+    const entry: any = { pageUuid: pg.pageUuid, name: pg.name, title: pg.title };
+    try {
+      if (api.dmt_EditorControl?.openDocument) {
+        await Promise.race([
+          api.dmt_EditorControl.openDocument(pg.pageUuid),
+          timeout(10000, 'open_' + pg.pageUuid),
+        ]);
+      } else if (api.dmt_Schematic?.switchToSchematic) {
+        await Promise.race([
+          api.dmt_Schematic.switchToSchematic(pg.pageUuid),
+          timeout(10000, 'sw_' + pg.pageUuid),
+        ]);
+      }
+      await sleep(1500);
+      const comps: any[] = await api.sch_PrimitiveComponent.getAll();
+      entry.components = comps?.length;
+      const nets: any[] = await api.sch_PrimitiveNetLabel.getAll().catch(() => []);
+      entry.netLabels = nets?.length;
+      const wires: any[] = await api.sch_PrimitiveWire.getAll().catch(() => []);
+      entry.wires = wires?.length;
+    } catch (e: any) {
+      entry.err = e?.message || String(e);
+    }
+    out.pages.push(entry);
+  }
+  return out;
+}
+
+async function schDiagnoseV16(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const keys = Object.keys(api);
+  out.totalKeys = keys.length;
+  out.schKeys = keys.filter((k) => k.startsWith('sch_'));
+  out.dmtKeys = keys.filter((k) => k.startsWith('dmt_'));
+  out.sysKeys = keys.filter((k) => k.startsWith('sys_'));
+  out.edaKeys = keys.filter((k) => k.startsWith('eda_'));
+
+  // primitive access candidates
+  const primCands = [
+    'sch_PrimitiveComponent', 'sch_PrimitiveWire', 'sch_PrimitiveNetLabel',
+    'sch_PrimitiveJunction', 'sch_PrimitiveBus', 'sch_PrimitivePower',
+    'sch_PrimitiveGND', 'sch_PrimitivePort', 'sch_PrimitiveText',
+    'sch_Document', 'sch_Schematic', 'sch_Editor',
+  ];
+  out.primCheck = {};
+  for (const c of primCands) {
+    const o = api[c];
+    if (!o) out.primCheck[c] = 'UNDEFINED';
+    else
+      out.primCheck[c] = {
+        keys: Object.keys(o).slice(0, 25),
+        hasGetAll: typeof o.getAll === 'function',
+        hasCreate: typeof o.create === 'function',
+      };
+  }
+  out.schWithGetAll = keys.filter(
+    (k) => k.startsWith('sch_') && api[k] && typeof api[k].getAll === 'function',
+  );
+
+  // method-key enumeration for control/project/filemanager
+  out.editorControlKeys = api.dmt_EditorControl ? Object.keys(api.dmt_EditorControl).slice(0, 50) : 'UNDEFINED';
+  out.schematicKeys = api.dmt_Schematic ? Object.keys(api.dmt_Schematic).slice(0, 50) : 'UNDEFINED';
+  out.projectKeys = api.dmt_Project ? Object.keys(api.dmt_Project).slice(0, 50) : 'UNDEFINED';
+  out.fileManagerKeys = api.sys_FileManager ? Object.keys(api.sys_FileManager).slice(0, 50) : 'UNDEFINED';
+
+  // import attempts: file path, object, stringified
+  const fm: any = api.sys_FileManager;
+  const pf: any = (params as any).projectFile;
+  const path: any = (params as any).projectPath;
+  out.imports = [];
+  const cands: any[] = [];
+  if (path) cands.push({ tag: 'path', val: path });
+  cands.push({ tag: 'object', val: pf });
+  cands.push({ tag: 'string', val: JSON.stringify(pf) });
+  for (const c of cands) {
+    try {
+      const r: any = await Promise.race([
+        fm.importProjectByProjectFile(c.val),
+        timeout(20000, 'imp_' + c.tag),
+      ]);
+      out.imports.push({ tag: c.tag, ok: true, result: String(r).slice(0, 200) });
+    } catch (e: any) {
+      out.imports.push({ tag: c.tag, ok: false, error: e?.message || String(e) });
+    }
+  }
+  await sleep(2000);
+
+  // re-list schematics
+  let list: any;
+  try {
+    list = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+  } catch (e: any) {
+    out.listErr = e?.message || String(e);
+    return out;
+  }
+  const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+  out.schemCount = schems.length;
+  out.pages = [];
+  for (const s of schems) {
+    const sp: any[] = s?.page || [];
+    out.pages.push({
+      schematic: s.uuid,
+      name: s.name,
+      pages: sp.map((p: any) => ({ uuid: p.uuid, name: p.name })),
+    });
+  }
+
+  // for the first page: open it, then try multiple candidate primitive getters
+  if (out.pages.length && out.pages[0].pages.length) {
+    const firstPageUuid = out.pages[0].pages[0].uuid;
+    try {
+      if (api.dmt_EditorControl?.openDocument) {
+        await Promise.race([api.dmt_EditorControl.openDocument(firstPageUuid), timeout(10000, 'open')]);
+      } else if (api.dmt_Schematic?.switchToSchematic) {
+        await Promise.race([api.dmt_Schematic.switchToSchematic(firstPageUuid), timeout(10000, 'sw')]);
+      }
+      await sleep(1500);
+    } catch (e: any) {
+      out.openErr = e?.message || String(e);
+    }
+    const getters: Record<string, () => any> = {
+      'sch_PrimitiveComponent.getAll': () => api.sch_PrimitiveComponent?.getAll(),
+      'sch_Document.PrimitiveComponent.getAll': () => api.sch_Document?.PrimitiveComponent?.getAll(),
+      'sch_Schematic.PrimitiveComponent.getAll': () => api.sch_Schematic?.PrimitiveComponent?.getAll(),
+      'sch_Editor.PrimitiveComponent.getAll': () => api.sch_Editor?.PrimitiveComponent?.getAll(),
+    };
+    out.primitiveProbe = {};
+    for (const [name, fn] of Object.entries(getters)) {
+      try {
+        const r: any = await fn();
+        out.primitiveProbe[name] = { ok: true, len: Array.isArray(r) ? r.length : String(r).slice(0, 100) };
+      } catch (e: any) {
+        out.primitiveProbe[name] = { ok: false, error: e?.message || String(e) };
+      }
+    }
+  }
+  return out;
+}
+
+async function schDiagnoseV17(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+
+  // 1) dump create/delete function sources to learn signatures
+  const src = (fn: any, n = 1800) =>
+    typeof fn === 'function' ? String(fn).slice(0, n) : 'NOT_A_FUNCTION';
+  out.fnSources = {
+    componentCreate: src(api.sch_PrimitiveComponent?.create),
+    componentDelete: src(api.sch_PrimitiveComponent?.delete),
+    wireCreate: src(api.sch_PrimitiveWire?.create),
+    wireDelete: src(api.sch_PrimitiveWire?.delete),
+    textCreate: src(api.sch_PrimitiveText?.create),
+  };
+
+  // 2) probe real method names (methods are non-enumerable)
+  const probe = (obj: any, names: string[]) => {
+    const r: any = {};
+    for (const n of names) r[n] = typeof obj?.[n];
+    return r;
+  };
+  out.fileManagerProbe = probe(api.sys_FileManager, [
+    'importProjectByProjectFile', 'importProject', 'openProject', 'openProjectFile',
+    'importProjectByFile', 'loadProject', 'openFile', 'importFile', 'importSchematic',
+    'openSchematic', 'newProject', 'setProjectSource',
+  ]);
+  out.schematicProbe = probe(api.dmt_Schematic, [
+    'getAllSchematicsInfo', 'switchToSchematic', 'openSchematic', 'addSchematic',
+    'createSchematic', 'importSchematic', 'getSchematic', 'setSchematicSource',
+    'updateSchematic', 'getCurrentSchematic',
+  ]);
+  out.editorControlProbe = probe(api.dmt_EditorControl, [
+    'openDocument', 'openFile', 'openSchematic', 'switchToSchematic',
+    'setDocumentSource', 'getCurrentDocument', 'getCurrentDocumentUuid',
+  ]);
+
+  // 3) try creating the FIRST component with a couple of signatures
+  const comps: any[] = (params as any).components || [];
+  const first: any = comps[0];
+  out.firstComp = first;
+  if (first) {
+    // object form
+    try {
+      const r: any = await Promise.race([
+        api.sch_PrimitiveComponent.create({
+          libraryUuid: first.libraryUuid,
+          symbolUuid: first.symbolUuid,
+          x: first.x,
+          y: first.y,
+          rotation: 0,
+          mirrored: false,
+        }),
+        timeout(15000, 'cObj'),
+      ]);
+      out.createObj = { ok: true, res: String(r).slice(0, 300) };
+    } catch (e: any) {
+      out.createObj = { ok: false, error: e?.message || String(e) };
+    }
+    // positional form
+    try {
+      const r: any = await Promise.race([
+        api.sch_PrimitiveComponent.create(
+          first.libraryUuid, first.symbolUuid, first.x, first.y, 0, false,
+        ),
+        timeout(15000, 'cPos'),
+      ]);
+      out.createPos = { ok: true, res: String(r).slice(0, 300) };
+    } catch (e: any) {
+      out.createPos = { ok: false, error: e?.message || String(e) };
+    }
+  }
+
+  // 4) if created, count + clean up (delete first created)
+  try {
+    const all: any[] = await api.sch_PrimitiveComponent.getAll();
+    out.afterCreateCount = all?.length;
+  } catch (e: any) {
+    out.afterCreateCountErr = e?.message;
+  }
+  return out;
+}
+
+async function schDiagnoseV18(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const fm: any = api.sys_FileManager;
+  out.setDocSrcExists = typeof fm?.setDocumentSource;
+  out.setDocSrcSig = typeof fm?.setDocumentSource === 'function' ? String(fm.setDocumentSource).slice(0, 600) : 'NONE';
+  out.getDocSrcSig = typeof fm?.getDocumentSource === 'function' ? String(fm.getDocumentSource).slice(0, 600) : 'NONE';
+
+  // ensure a schematic page is active
+  try {
+    const list: any = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+    const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+    const firstPage: string | undefined = schems[0]?.page?.[0]?.uuid;
+    out.firstPage = firstPage;
+    if (firstPage && api.dmt_EditorControl?.openDocument) {
+      await Promise.race([api.dmt_EditorControl.openDocument(firstPage), timeout(10000, 'open')]);
+      await sleep(1200);
+    }
+  } catch (e: any) {
+    out.openErr = e?.message || String(e);
+  }
+
+  // current source sample
+  try {
+    const cur: any = await Promise.race([fm.getDocumentSource(), timeout(15000, 'g')]);
+    out.curSrc = { type: typeof cur, sample: cur == null ? 'null' : String(cur).slice(0, 200) };
+  } catch (e: any) {
+    out.curSrcErr = e?.message || String(e);
+  }
+
+  const schObj: any = (params as any).schObj;
+  const shapeJoined: any = (params as any).shapeJoined;
+  const schText: any = (params as any).schText;
+
+  const cands: Array<[string, any]> = [
+    ['shapeJoined', shapeJoined],
+    ['shapeJson', JSON.stringify(schObj?.shape)],
+    ['fullJson', schText],
+    ['obj', schObj],
+  ];
+  out.tries = [];
+  for (const [tag, val] of cands) {
+    const entry: any = { tag, argType: typeof val };
+    try {
+      const r: any = await Promise.race([fm.setDocumentSource(val), timeout(15000, 'set_' + tag)]);
+      entry.setOk = true;
+      entry.setRes = String(r).slice(0, 200);
+    } catch (e: any) {
+      entry.setOk = false;
+      entry.setErr = e?.message || String(e);
+    }
+    await sleep(1500);
+    try {
+      const c: any = await api.sch_PrimitiveComponent.getAll();
+      entry.components = c?.length;
+    } catch (e: any) {
+      entry.componentsErr = e?.message || String(e);
+    }
+    try {
+      const w: any = await api.sch_PrimitiveWire.getAll();
+      entry.wires = w?.length;
+    } catch (e: any) {
+      entry.wiresErr = e?.message || String(e);
+    }
+    out.tries.push(entry);
+  }
+  return out;
+}
+
+async function schDiagnoseV19(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const fm: any = api.sys_FileManager;
+  let cur = '';
+  try {
+    cur = (await Promise.race([fm.getDocumentSource(), timeout(15000, 'g')])) || '';
+  } catch (e: any) {
+    out.getErr = e?.message || String(e);
+  }
+  out.curFull = cur;
+  out.curLen = cur.length;
+  out.curHasPipeN = cur.includes('|n');
+  out.curHasDblPipe = cur.includes('||');
+
+  const schObj: any = (params as any).schObj;
+  const shapeJoined = (params as any).shapeJoined; // sch.shape.join('||')
+  const shapeArr: any[] = (params as any).shapeArr || schObj?.shape || [];
+
+  // open the only page
+  try {
+    const list: any = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+    const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+    const fp: string | undefined = schems[0]?.page?.[0]?.uuid;
+    if (fp && api.dmt_EditorControl?.openDocument) {
+      await Promise.race([api.dmt_EditorControl.openDocument(fp), timeout(10000, 'open')]);
+      await sleep(1000);
+    }
+  } catch (e: any) {
+    out.openErr = e?.message || String(e);
+  }
+
+  const countNow = async () => {
+    let c = 0;
+    let w = 0;
+    try {
+      c = (await api.sch_PrimitiveComponent.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr = e?.message;
+    }
+    try {
+      w = (await api.sch_PrimitiveWire.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr2 = e?.message;
+    }
+    return { c, w };
+  };
+
+  // candidate sources
+  const head = schObj?.head || {};
+  const pageHead = JSON.stringify(Object.assign({}, head, { docType: 'SCH_PAGE' }));
+  const canvas = JSON.stringify(Object.assign({ type: 'CANVAS' }, schObj?.canvas || {}));
+  const candidates: Array<[string, string]> = [
+    ['cur_dblpipe', cur + '||' + shapeJoined],
+    ['cur_pipen', cur + '|n' + shapeJoined],
+    ['cur_newline', cur + '\n' + shapeJoined],
+    ['recon_pipen', '{"type":"DOCHEAD"}||' + pageHead + '|n' + canvas + '||' + shapeJoined],
+    ['recon_dblpipe', '{"type":"DOCHEAD"}||' + pageHead + '||' + canvas + '||' + shapeJoined],
+  ];
+
+  out.tries = [];
+  for (const [tag, src] of candidates) {
+    const e: any = { tag, srcLen: src.length };
+    try {
+      const r: any = await Promise.race([fm.setDocumentSource(src), timeout(15000, 'set_' + tag)]);
+      e.setRes = String(r).slice(0, 50);
+    } catch (err: any) {
+      e.setErr = err?.message || String(err);
+    }
+    await sleep(1500);
+    const n = await countNow();
+    e.components = n.c;
+    e.wires = n.w;
+    out.tries.push(e);
+  }
+  return out;
+}
+
+async function schDiagnoseV20(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const fm: any = api.sys_FileManager;
+  let cur = '';
+  try {
+    cur = (await Promise.race([fm.getDocumentSource(), timeout(15000, 'g')])) || '';
+  } catch (e: any) {
+    out.getErr = e?.message || String(e);
+  }
+  out.curLen = cur.length;
+
+  try {
+    const list: any = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+    const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+    const fp: string | undefined = schems[0]?.page?.[0]?.uuid;
+    if (fp && api.dmt_EditorControl?.openDocument) {
+      await Promise.race([api.dmt_EditorControl.openDocument(fp), timeout(10000, 'open')]);
+      await sleep(1000);
+    }
+  } catch (e: any) {
+    out.openErr = e?.message || String(e);
+  }
+
+  const countNow = async () => {
+    let c = 0;
+    let w = 0;
+    try {
+      c = (await api.sch_PrimitiveComponent.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr = e?.message;
+    }
+    try {
+      w = (await api.sch_PrimitiveWire.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr2 = e?.message;
+    }
+    return { c, w };
+  };
+
+  const schObj: any = (params as any).schObj;
+  const shapeJoined: string = (params as any).shapeJoined;
+  const shapeArr: any[] = (params as any).shapeArr || schObj?.shape || [];
+
+  // 1) round-trip with the exact current source string
+  try {
+    const r: any = await Promise.race([fm.setDocumentSource(cur), timeout(15000, 'rt')]);
+    out.roundTrip = String(r);
+  } catch (e: any) {
+    out.roundTripErr = e?.message || String(e);
+  }
+  await sleep(1000);
+  let n = await countNow();
+  out.roundTripComponents = n.c;
+
+  // 2) string-format variants: fix origin placement / strip origin
+  const lastDbl = cur.lastIndexOf('||');
+  const prefix = cur.slice(0, lastDbl); // DOCHEAD||SCH_PAGE|\nCANVAS
+  const originBlock = cur.slice(lastDbl + 2); // {"originX":0,"originY":0}
+  const strCands: Array<[string, string]> = [
+    ['noOrigin', prefix + '||' + shapeJoined],
+    ['originLast', prefix + '||' + shapeJoined + '||' + originBlock],
+    ['originMiddle', prefix + '||' + originBlock + '||' + shapeJoined],
+  ];
+  out.strTries = [];
+  for (const [tag, src] of strCands) {
+    const e: any = { tag, srcLen: src.length };
+    try {
+      const r: any = await Promise.race([fm.setDocumentSource(src), timeout(15000, 'set_' + tag)]);
+      e.setRes = String(r).slice(0, 30);
+    } catch (err: any) {
+      e.setErr = err?.message || String(err);
+    }
+    await sleep(1500);
+    const nn = await countNow();
+    e.components = nn.c;
+    e.wires = nn.w;
+    out.strTries.push(e);
+  }
+
+  // 3) JSON Pro-format variant (dataStr.shape) as a contrast
+  const proCands: Array<[string, any]> = [
+    ['proJson', { docType: 1, dataStr: { shape: shapeArr }, head: schObj?.head, canvas: schObj?.canvas }],
+    ['stdJsonShape', { docType: 1, shape: shapeArr, head: schObj?.head, canvas: schObj?.canvas }],
+  ];
+  out.jsonTries = [];
+  for (const [tag, obj] of proCands) {
+    const e: any = { tag };
+    try {
+      const r: any = await Promise.race([fm.setDocumentSource(obj), timeout(15000, 'json_' + tag)]);
+      e.setRes = String(r).slice(0, 30);
+    } catch (err: any) {
+      e.setErr = err?.message || String(err);
+    }
+    await sleep(1500);
+    const nn = await countNow();
+    e.components = nn.c;
+    e.wires = nn.w;
+    out.jsonTries.push(e);
+  }
+  return out;
+}
+
+async function schDiagnoseV21(params: any = {}): Promise<any> {
+  const api: any = anyEda();
+  const out: any = {};
+  const timeout = (ms: number, tag: string) =>
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const fm: any = api.sys_FileManager;
+  let cur = '';
+  try {
+    cur = (await Promise.race([fm.getDocumentSource(), timeout(15000, 'g')])) || '';
+  } catch (e: any) {
+    out.getErr = e?.message || String(e);
+  }
+  const prefix = cur.slice(0, cur.lastIndexOf('||')); // DOCHEAD||SCH_PAGE|\nCANVAS
+
+  try {
+    const list: any = await Promise.race([api.dmt_Schematic.getAllSchematicsInfo(), timeout(15000, 'list')]);
+    const schems: any[] = Array.isArray(list) ? list : list?.data || [];
+    const fp: string | undefined = schems[0]?.page?.[0]?.uuid;
+    if (fp && api.dmt_EditorControl?.openDocument) {
+      await Promise.race([api.dmt_EditorControl.openDocument(fp), timeout(10000, 'open')]);
+      await sleep(1000);
+    }
+  } catch (e: any) {
+    out.openErr = e?.message || String(e);
+  }
+
+  const countNow = async () => {
+    let c = 0;
+    let w = 0;
+    try {
+      c = (await api.sch_PrimitiveComponent.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr = e?.message;
+    }
+    try {
+      w = (await api.sch_PrimitiveWire.getAll())?.length || 0;
+    } catch (e: any) {
+      out.countErr2 = e?.message;
+    }
+    return { c, w };
+  };
+
+  const shapeArr: any[] = (params as any).shapeArr || [];
+  const nonLib: string[] = shapeArr.filter((s: string) => !String(s).startsWith('LIB~'));
+  const libShapes: string[] = shapeArr.filter((s: string) => String(s).startsWith('LIB~'));
+  out.counts = { total: shapeArr.length, nonLib: nonLib.length, lib: libShapes.length };
+
+  const trySrc = async (tag: string, src: string) => {
+    const e: any = { tag, srcLen: src.length };
+    try {
+      const r: any = await Promise.race([fm.setDocumentSource(src), timeout(15000, 'set_' + tag)]);
+      e.setRes = String(r).slice(0, 30);
+    } catch (err: any) {
+      e.setErr = err?.message || String(err);
+    }
+    await sleep(1500);
+    const n = await countNow();
+    e.components = n.c;
+    e.wires = n.w;
+    return e;
+  };
+
+  // bisect: non-LIB only vs LIB only
+  out.nonLibTry = await trySrc('nonLib', prefix + '||' + nonLib.join('||'));
+  out.libTry = await trySrc('libOnly', prefix + '||' + libShapes.join('||'));
+
+  // try injecting embedded library uuid as a LIBRARY block before shapes
+  const embLib: string | undefined = (params as any).embeddedLibraryUuid;
+  if (embLib) {
+    // guess formats for a library block
+    const libBlockForms: string[] = [
+      'LIBRARY~' + embLib,
+      'LIB~' + embLib,
+      '{"type":"LIBRARY","uuid":"' + embLib + '"}',
+    ];
+    out.libBlockTries = [];
+    for (let i = 0; i < libBlockForms.length; i++) {
+      const src = prefix + '||' + libBlockForms[i] + '||' + libShapes.join('||');
+      out.libBlockTries.push(await trySrc('libBlock' + i, src));
+    }
+  }
+
+  // probe lib_ namespaces + methods
+  const keys = Object.keys(api);
+  out.libKeys = keys.filter((k) => k.startsWith('lib_'));
+  const probe = (obj: any, names: string[]) => {
+    const r: any = {};
+    for (const n of names) r[n] = typeof obj?.[n];
+    return r;
+  };
+  out.libDeviceProbe = probe(api.lib_Device, ['getByLcscIds', 'getByUuid', 'search']);
+  out.libSymbolProbe = probe(api.lib_Symbol, ['getByUuid', 'search', 'getByLcsc']);
+  out.libComponentProbe = probe(api.lib_Component, ['getByUuid', 'search', 'getByLcscIds']);
+  out.libLibraryProbe = probe(api.lib_Library, ['addLibrary', 'registerLibrary', 'getByUuid']);
+
+  // try getByLcscIds with extracted lcsc list
+  const lcsc: string[] = (params as any).lcscList || [];
+  out.lcscList = lcsc;
+  if (lcsc.length && api.lib_Device?.getByLcscIds) {
+    try {
+      const r: any = await Promise.race([
+        api.lib_Device.getByLcscIds(lcsc),
+        timeout(20000, 'lcsc'),
+      ]);
+      out.lcscResult = { type: typeof r, sample: String(r).slice(0, 800), len: Array.isArray(r) ? r.length : undefined };
+    } catch (e: any) {
+      out.lcscErr = e?.message || String(e);
+    }
+  }
+  return out;
+}
+
 async function getFeatureSupport(): Promise<any> {
   const api = anyEda();
   return {
@@ -1832,6 +3993,10 @@ async function getFeatureSupport(): Promise<any> {
       getNetlist: Boolean(api?.sch_Netlist?.getNetlist),
       schDrc: Boolean(api?.sch_Drc?.check),
       createPcbComponent: Boolean(api?.pcb_PrimitiveComponent?.create),
+      createComponent: Boolean(api?.sch_PrimitiveComponent?.create),
+      createWire: Boolean(api?.sch_PrimitiveWire?.create),
+      createNetLabel: Boolean(api?.sch_PrimitiveNetLabel?.create || api?.sch_PrimitiveNetFlag?.create),
+      createJunction: Boolean(api?.sch_PrimitiveJunction?.create),
     },
   };
 }
@@ -2294,6 +4459,96 @@ async function executeCommand(cmd: BridgeCommand): Promise<BridgeResult> {
       case 'create_pcb_component':
         data = await createPcbComponent(cmd.params);
         break;
+      case 'sch_create_component':
+        data = await schCreateComponent(cmd.params);
+        break;
+      case 'sch_create_wire':
+        data = await schCreateWire(cmd.params);
+        break;
+      case 'sch_create_netlabel':
+        data = await schCreateNetLabel(cmd.params);
+        break;
+      case 'sch_create_junction':
+        data = await schCreateJunction(cmd.params);
+        break;
+      case 'sch_clear_schematic':
+        data = await schClearAll();
+        break;
+      case 'sch_diagnose':
+        data = await schDiagnose(cmd.params);
+        break;
+      case 'sch_diagnose_v2':
+        data = await schDiagnoseV2(cmd.params);
+        break;
+      case 'sch_diagnose_v3':
+        data = await schDiagnoseV3(cmd.params);
+        break;
+      case 'sch_diagnose_v4':
+        data = await schDiagnoseV4(cmd.params);
+        break;
+      case 'sch_diagnose_v5':
+        data = await schDiagnoseV5(cmd.params);
+        break;
+      case 'sch_diagnose_v6':
+        data = await schDiagnoseV6(cmd.params);
+        break;
+      case 'sch_diagnose_v7':
+        data = await schDiagnoseV7(cmd.params);
+        break;
+      case 'sch_diagnose_v8':
+        data = await schDiagnoseV8(cmd.params);
+        break;
+      case 'sch_diagnose_v9':
+        data = await schDiagnoseV9(cmd.params);
+        break;
+      case 'sch_diagnose_v10':
+        data = await schDiagnoseV10(cmd.params);
+        break;
+      case 'sch_diagnose_v11':
+        data = await schDiagnoseV11(cmd.params);
+        break;
+      case 'sch_diagnose_v12':
+        data = await schDiagnoseV12(cmd.params);
+        break;
+      case 'sch_diagnose_v13':
+        data = await schDiagnoseV13(cmd.params);
+        break;
+      case 'sch_diagnose_v14':
+        data = await schDiagnoseV14(cmd.params);
+        break;
+      case 'sch_diagnose_v15':
+        data = await schDiagnoseV15(cmd.params);
+        break;
+      case 'sch_diagnose_v16':
+        data = await schDiagnoseV16(cmd.params);
+        break;
+      case 'sch_diagnose_v17':
+        data = await schDiagnoseV17(cmd.params);
+        break;
+      case 'sch_diagnose_v18':
+        data = await schDiagnoseV18(cmd.params);
+        break;
+      case 'sch_diagnose_v19':
+        data = await schDiagnoseV19(cmd.params);
+        break;
+      case 'sch_diagnose_v20':
+        data = await schDiagnoseV20(cmd.params);
+        break;
+      case 'sch_diagnose_v21':
+        data = await schDiagnoseV21(cmd.params);
+        break;
+      case 'sch_diagnose_v22':
+        data = await schDiagnoseV22(cmd.params);
+        break;
+      case 'sch_diagnose_v23':
+        data = await schDiagnoseV23(cmd.params);
+        break;
+      case 'sch_diagnose_v24':
+        data = await schDiagnoseV24(cmd.params);
+        break;
+      case 'sch_draw_bp2861':
+        data = await schDrawBp2861(cmd.params);
+        break;
       default:
         throw new Error(`unknown action: ${cmd.action}`);
     }
@@ -2686,6 +4941,7 @@ export function showStatus(): void {
     const runtime = bridgeEnabled ? 'running' : 'stopped';
     const transport = wsConnected ? 'WebSocket' : (bridgeEnabled ? `file polling (${getTimerMode()})` : 'none');
     const lines = [
+      `Bridge version: ${APP_VERSION}`,
       `Runtime: ${runtime}`,
       `Transport: ${transport}`,
       `Persisted enabled: ${persisted ? 'yes' : 'no'}`,
@@ -2697,7 +4953,7 @@ export function showStatus(): void {
       `WS: ${wsConnected ? 'connected' : 'disconnected'}`,
       `Last command time: ${lastCommandTime || '(none)'}`,
     ];
-    showInfo(lines.join('\n'), `${APP_NAME} Status`);
+    showInfo(lines.join('\n'), `${APP_NAME} Status v${APP_VERSION}`);
   })();
 }
 

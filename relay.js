@@ -23,7 +23,7 @@ function classify(raw) {
 }
 
 function deliver(toRole, raw) {
-  const target = toRole === 'bridge' ? peers.mcp : peers.bridge;
+  const target = peers[toRole];
   if (target && target.readyState === target.OPEN) {
     target.send(raw);
   } else {
